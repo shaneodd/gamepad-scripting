@@ -1,0 +1,317 @@
+// Controller.ino
+// Arduino UNO with SD card shield
+// Reads a plain text file from the SD card where each line is a command or pause.
+// Two buttons: start (pin 2) and stop (pin 3).
+// Commands supported:
+//   LEDON - turn on built-in LED (pin 13)
+//   LEDOFF - turn off built-in LED
+//   PAUSE <ms> - delay for specified milliseconds
+//   SETLED <index> - turn on LED at pin from ledPins array (0 based index)
+//   ALLON - turn on all LEDs in ledPins array
+//   ALLOFF - turn off all LEDs in ledPins array
+
+#include <SPI.h>
+#include <SD.h>
+#include <Joystick.h>
+
+// Forward declarations for playback functions
+void startPlayback();
+void stopPlayback();
+void executeCommand(String cmd);
+
+const int chipSelect = 4;  // SD card CS pin (adjust if needed)
+const int startButtonPin = 2;
+const int stopButtonPin = 3;
+// Additional game controller buttons (gamepad directions and fire)
+const int nextButtonPin = A0;  // Skip to next command (analog pin used as digital)
+const int pauseTogglePin = 5;  // Pause/Resume playback
+const int upButtonPin = 6;     // Up direction
+const int rightButtonPin = 7;  // Right direction
+const int downButtonPin = 8;   // Down direction
+const int leftButtonPin = 9;   // Left direction
+const int fireButtonPin = 10;  // Fire button (mapped to joystick button)
+// Xbox controller buttons
+const int aButtonPin = A1;  // Button A
+const int bButtonPin = A2;  // Button B
+const int xButtonPin = A3;  // Button X
+const int yButtonPin = A4;  // Button Y
+// LED pins array (you can connect LEDs to these pins)
+const int ledPins[] = { 13, 12, 11 };  // add more as needed
+const int numLeds = sizeof(ledPins) / sizeof(ledPins[0]);
+
+
+File commandFile;
+bool playing = false;
+bool fileOpened = false;
+bool paused = false;  // playback pause flag
+unsigned long lastDebounceTime = 0;
+const unsigned long debounceDelay = 50;  // ms
+
+Joystick_ Joystick(JOYSTICK_DEFAULT_REPORT_ID, 
+  JOYSTICK_TYPE_GAMEPAD, 0,
+  JOYSTICK_DEFAULT_HATSWITCH_COUNT,
+  false, false, false, false, false, false,
+  false, false, false, false, false);
+
+
+void setup() {
+  Serial.begin(9600);
+  // Initialize button pins for start/stop and gamepad controls
+  pinMode(startButtonPin, INPUT_PULLUP);
+  pinMode(stopButtonPin, INPUT_PULLUP);
+  pinMode(nextButtonPin, INPUT_PULLUP);  // analog pin used as digital input
+  pinMode(pauseTogglePin, INPUT_PULLUP);
+  pinMode(upButtonPin, INPUT_PULLUP);
+  pinMode(rightButtonPin, INPUT_PULLUP);
+  pinMode(downButtonPin, INPUT_PULLUP);
+  pinMode(leftButtonPin, INPUT_PULLUP);
+  pinMode(fireButtonPin, INPUT_PULLUP);
+  // Xbox/PlayStation button pins
+  pinMode(aButtonPin, INPUT_PULLUP);
+  pinMode(bButtonPin, INPUT_PULLUP);
+  pinMode(xButtonPin, INPUT_PULLUP);
+  pinMode(yButtonPin, INPUT_PULLUP);
+
+  // Set LED pins as outputs and turn them off initially
+  for (int i = 0; i < numLeds; i++) {
+    pinMode(ledPins[i], OUTPUT);
+    digitalWrite(ledPins[i], LOW);
+  }
+
+  // Initialize Joystick library (requires Leonardo/Micro board)
+  Joystick::begin();
+  Joystick::setXAxisRange(-1, 1);
+  Joystick::setYAxisRange(-1, 1);
+
+  if (!SD.begin(chipSelect)) {
+    Serial.println("SD initialization failed!");
+    return;
+  }
+  Serial.println("SD initialized.");
+}
+
+void loop() {
+  // read button states with debounce
+  static bool lastStartState = HIGH;
+  static bool lastStopState = HIGH;
+  static bool lastNextState = HIGH;
+  static bool lastPauseToggleState = HIGH;
+  static bool lastUpState = HIGH;
+  static bool lastRightState = HIGH;
+  static bool lastDownState = HIGH;
+  static bool lastLeftState = HIGH;
+  static bool lastFireState = HIGH;
+
+  // Read all button pins
+  bool startReading = digitalRead(startButtonPin);
+  bool stopReading = digitalRead(stopButtonPin);
+  bool nextReading = digitalRead(nextButtonPin);
+  bool pauseToggleReading = digitalRead(pauseTogglePin);
+  bool upReading = digitalRead(upButtonPin);
+  bool rightReading = digitalRead(rightButtonPin);
+  bool downReading = digitalRead(downButtonPin);
+  bool leftReading = digitalRead(leftButtonPin);
+  bool fireReading = digitalRead(fireButtonPin);
+
+  // Debounce handling for start button
+  if (startReading != lastStartState) {
+    if (millis() - lastDebounceTime > debounceDelay) {
+      if (startReading == LOW) {  // pressed
+        startPlayback();
+      }
+      lastDebounceTime = millis();
+    }
+    lastStartState = startReading;
+  }
+
+  // Debounce handling for stop button
+  if (stopReading != lastStopState) {
+    if (millis() - lastDebounceTime > debounceDelay) {
+      if (stopReading == LOW) {  // pressed
+        stopPlayback();
+      }
+      lastDebounceTime = millis();
+    }
+    lastStopState = stopReading;
+  }
+
+  // Debounce handling for next button (skip command)
+  if (nextReading != lastNextState) {
+    if (millis() - lastDebounceTime > debounceDelay) {
+      if (nextReading == LOW && playing && fileOpened) {
+        // Skip current line (already handled in earlier code, but ensure sync)
+        String skipLine = commandFile.readStringUntil('\n');
+        Serial.println("Skipped command.");
+        if (skipLine.length() == 0) {  // EOF after skip
+          Serial.println("End of file.");
+          stopPlayback();
+        }
+      }
+      lastDebounceTime = millis();
+    }
+    lastNextState = nextReading;
+  }
+
+  // Debounce handling for pause/resume toggle
+  if (pauseToggleReading != lastPauseToggleState) {
+    if (millis() - lastDebounceTime > debounceDelay) {
+      if (pauseToggleReading == LOW && playing) {
+        paused = !paused;
+        Serial.print("Playback ");
+        Serial.println(paused ? "Paused" : "Resumed");
+      }
+      lastDebounceTime = millis();
+    }
+    lastPauseToggleState = pauseToggleReading;
+  }
+
+  // Gamepad directional controls using Joystick library
+  if (upReading != lastUpState) {
+    if (millis() - lastDebounceTime > debounceDelay) {
+      if (upReading == LOW) {  // pressed
+        Joystick::setYAxis(-1);
+      } else {
+        Joystick::setYAxis(0);
+      }
+      lastDebounceTime = millis();
+    }
+    lastUpState = upReading;
+  }
+
+  if (downReading != lastDownState) {
+    if (millis() - lastDebounceTime > debounceDelay) {
+      if (downReading == LOW) {  // pressed
+        Joystick::setYAxis(1);
+      } else {
+        Joystick::setYAxis(0);
+      }
+      lastDebounceTime = millis();
+    }
+    lastDownState = downReading;
+  }
+
+  if (rightReading != lastRightState) {
+    if (millis() - lastDebounceTime > debounceDelay) {
+      if (rightReading == LOW) {  // pressed
+        Joystick::setXAxis(1);
+      } else {
+        Joystick::setXAxis(0);
+      }
+      lastDebounceTime = millis();
+    }
+    lastRightState = rightReading;
+  }
+
+  if (leftReading != lastLeftState) {
+    if (millis() - lastDebounceTime > debounceDelay) {
+      if (leftReading == LOW) {  // pressed
+        Joystick::setXAxis(-1);
+      } else {
+        Joystick::setXAxis(0);
+      }
+      lastDebounceTime = millis();
+    }
+    lastLeftState = leftReading;
+  }
+
+  // Fire button maps to joystick button 0
+  if (fireReading != lastFireState) {
+    if (millis() - lastDebounceTime > debounceDelay) {
+      Joystick::setButton(0, fireReading == LOW ? 1 : 0);
+      lastDebounceTime = millis();
+    }
+    lastFireState = fireReading;
+  }
+
+  // Process playback commands if not paused
+  if (playing && fileOpened && !paused) {
+    String line = commandFile.readStringUntil('\n');
+    line.trim();
+    if (line.length() == 0) {
+      Serial.println("End of file.");
+      stopPlayback();
+    } else {
+      executeCommand(line);
+    }
+  }
+}
+
+void startPlayback() {
+  if (!playing) {
+    Serial.println("Start playback");
+    // open the command file (assume name "commands.txt")
+    commandFile = SD.open("commands.txt", FILE_READ);
+    if (!commandFile) {
+      Serial.println("Failed to open commands.txt");
+      return;
+    }
+    fileOpened = true;
+    playing = true;
+  }
+}
+
+void stopPlayback() {
+  if (playing) {
+    Serial.println("Stop playback");
+    if (fileOpened && commandFile) {
+      commandFile.close();
+    }
+    fileOpened = false;
+    playing = false;
+    // Ensure all LEDs are turned off
+    for (int i = 0; i < numLeds; i++) {
+      digitalWrite(ledPins[i], LOW);
+    }
+  }
+}
+
+void executeCommand(String cmd) {
+  Serial.print("Executing: ");
+  Serial.println(cmd);
+  if (cmd.startsWith("LEDON")) {
+    // Turn on first LED in array (built-in LED at pin 13)
+    digitalWrite(ledPins[0], HIGH);
+  } else if (cmd.startsWith("LEDOFF")) {
+    digitalWrite(ledPins[0], LOW);
+  } else if (cmd.startsWith("SETLED")) {
+    // Set specific LED by index
+    int idx = cmd.indexOf(' ');
+    if (idx > 0) {
+      String valueStr = cmd.substring(idx + 1);
+      int ledIdx = valueStr.toInt();
+      if (ledIdx >= 0 && ledIdx < numLeds) {
+        digitalWrite(ledPins[ledIdx], HIGH);
+        Serial.print("LED ");
+        Serial.print(ledIdx);
+        Serial.println(" ON");
+      } else {
+        Serial.println("Invalid LED index");
+      }
+    }
+  } else if (cmd.startsWith("ALLON")) {
+    for (int i = 0; i < numLeds; i++) {
+      digitalWrite(ledPins[i], HIGH);
+    }
+    Serial.println("All LEDs ON");
+  } else if (cmd.startsWith("ALLOFF")) {
+    for (int i = 0; i < numLeds; i++) {
+      digitalWrite(ledPins[i], LOW);
+    }
+    Serial.println("All LEDs OFF");
+  } else if (cmd.startsWith("PAUSE")) {
+    // parse pause duration
+    int idx = cmd.indexOf(' ');
+    if (idx > 0) {
+      String valueStr = cmd.substring(idx + 1);
+      unsigned long delayMs = valueStr.toInt();
+      Serial.print("Pausing for ");
+      Serial.print(delayMs);
+      Serial.println(" ms");
+      delay(delayMs);
+    }
+  } else {
+    Serial.println("Unknown command");
+  }
+}
+
+// End of sketch
