@@ -35,7 +35,7 @@ An Arduino Leonardo/Micro-based USB game controller with SD card scripting suppo
 
 ## Wiring
 
-Connect pushbuttons between the input pins (4, 5, 6, 7, 8, 9, 10, 11) and ground. The internal pull-up resistors are enabled, so buttons simply need to connect the pin to GND when pressed.
+Pins 7 and 9 are used for triggering actions, a is pin 9 and 7 fires off the script.txt on your sd card. For your sd card you will follow the instructions for your sdcard board. I am using the uno board wired in with the iscp port, adding in the 5v and adding a wire for pin 4 for chip select.
 
 ## Software Requirements
 
@@ -81,7 +81,7 @@ BUTTON_X
 
 ## Troubleshooting
 
-- **SD card not detected:** Ensure the SD card is properly inserted and formatted as FAT16/FAT32. Check chip select pin connection.
+- **SD card not detected:** Ensure the SD card is properly inserted and formatted as FAT16/FAT32. Check chip select pin connection. Double check power here as well.
 - **Script not loading:** Verify the file is named exactly `script.txt` (lowercase)
 - **Serial monitor shows errors:** Open Serial Monitor at 9600 baud to see SD initialization status
 
