@@ -22,6 +22,8 @@
 //--------------------------------------------------------------------
 
 #include <Joystick.h>
+#include <SPI.h>
+#include <SD.h>
 
 Joystick_ Joystick(JOYSTICK_DEFAULT_REPORT_ID, JOYSTICK_TYPE_GAMEPAD,
                    4, 1,                  // Button Count, Hat Switch Count
@@ -31,7 +33,7 @@ Joystick_ Joystick(JOYSTICK_DEFAULT_REPORT_ID, JOYSTICK_TYPE_GAMEPAD,
                    false, false, false);  // No accelerator, brake, or steering
 
 int buttonPressTime = 100;
-int buttonRelaxTime = 250;  //10 was in testing
+int buttonRelaxTime = 250;
 
 int buttonState = 0;
 int auxAButtonState = 0;
@@ -43,85 +45,82 @@ int upHat = 0;
 int downHat = 180;
 int rightHat = 90;
 int leftHat = 270;
-void setup() {
 
+const int chipSelect = 4;
+
+void setup() {
   pinMode(9, INPUT_PULLUP);
   pinMode(7, INPUT_PULLUP);
 
+  Serial.begin(9600);
+  while (!Serial) {
+    ;
+  }
 
-  // Initialize Joystick Library
+  Serial.print("Initializing SD card...");
+
+  if (!SD.begin(chipSelect)) {
+    Serial.println("Card failed, or not present");
+    while (1) {
+      delay(100);
+    }
+  }
+  Serial.println("card initialized.");
+
   Joystick.begin();
   Joystick.setXAxisRange(-1, 1);
   Joystick.setYAxisRange(-1, 1);
 }
 
-// Last state of the buttons
-int lastButtonState[5] = { 0, 0, 0, 0, 0 };
 void loop() {
   auxAButtonState = digitalRead(9);
   if (auxAButtonState == LOW) {
-
     pressButton(0);
   }
   buttonState = digitalRead(7);
   if (buttonState == LOW) {
-
-    // this is for setting up the controller in steam
-    // pressButton(aButton);
-    // pressButton(bButton);
-    // pressButton(xButton);
-    // pressButton(yButton);
-    // pressHat(leftHat);
-    // pressHat(rightHat);
-    // pressHat(upHat);
-    // pressHat(downHat);
-    // delay(1000);
-
-    // 
-    pressButton(aButton);
-    delay(5000);
-    pressButton(aButton);
-    pressButton(aButton);
-    pressButton(aButton);
-    pressHat(rightHat);
-    pressButton(aButton);
-    pressHat(leftHat);
-    pressButton(aButton);
-    pressHat(downHat);
-    pressButton(aButton);
-    pressHat(downHat);
-    pressHat(downHat);
-    pressButton(aButton);
-    pressHat(downHat);
-    pressHat(downHat);
-    pressHat(downHat);
-    pressHat(downHat);
-    pressHat(downHat);
-    pressHat(downHat);
-    pressHat(downHat);
-    pressButton(aButton);
-    pressHat(rightHat);
-    pressButton(aButton);
-    pressHat(rightHat);
-    pressButton(aButton);
-    pressHat(downHat);
-    pressHat(downHat);
-    pressButton(aButton);
-    pressHat(downHat);
-    pressHat(downHat);
-    pressHat(downHat);
-    pressButton(aButton);
-    pressHat(rightHat);
-    pressButton(aButton);
-    pressButton(yButton);
-    pressButton(aButton);
-    delay(5000);
-    pressButton(aButton);
-    pressButton(aButton);
-
-    delay(5000);
-
+    runScript();
   }
+}
+
+void runScript() {
+  File scriptFile = SD.open("script.txt");
+  if (!scriptFile) {
+    Serial.println("Failed to open script.txt");
+    return;
+  }
+
+  while (scriptFile.available()) {
+    String line = scriptFile.readStringUntil('\n');
+    line.trim();
+    
+    if (line.length() > 0) {
+      if (line.startsWith("BUTTON_A")) {
+        pressButton(aButton);
+      } else if (line.startsWith("BUTTON_B")) {
+        pressButton(bButton);
+      } else if (line.startsWith("BUTTON_X")) {
+        pressButton(xButton);
+      } else if (line.startsWith("BUTTON_Y")) {
+        pressButton(yButton);
+      } else if (line.startsWith("HAT_UP")) {
+        pressHat(upHat);
+      } else if (line.startsWith("HAT_DOWN")) {
+        pressHat(downHat);
+      } else if (line.startsWith("HAT_LEFT")) {
+        pressHat(leftHat);
+      } else if (line.startsWith("HAT_RIGHT")) {
+        pressHat(rightHat);
+      } else if (line.startsWith("PAUSE")) {
+        int pauseTime = line.substring(6).toInt();
+        delay(pauseTime);
+      }
+    }
+    delay(10);
+  }
+
+  scriptFile.close();
+  Serial.println("Script complete");
 }
 
 void pressButton(int button) {
